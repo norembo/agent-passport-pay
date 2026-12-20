@@ -23,11 +23,17 @@ TASK_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 def configured_min_trust_score():
-    return Escrow._finite_range(os.environ.get("PAY_MIN_TRUST_SCORE", "50"), 0, 100, "PAY_MIN_TRUST_SCORE")
+    try:
+        return Escrow._finite_range(os.environ.get("PAY_MIN_TRUST_SCORE", "50"), 0, 100, "PAY_MIN_TRUST_SCORE")
+    except ValueError as exc:
+        raise RuntimeError("invalid PAY_MIN_TRUST_SCORE configuration") from exc
 
 
 def configured_human_approval_limit():
-    return Escrow._positive_finite(os.environ.get("PAY_HUMAN_APPROVAL_LIMIT", "100"), "PAY_HUMAN_APPROVAL_LIMIT")
+    try:
+        return Escrow._positive_finite(os.environ.get("PAY_HUMAN_APPROVAL_LIMIT", "100"), "PAY_HUMAN_APPROVAL_LIMIT")
+    except ValueError as exc:
+        raise RuntimeError("invalid PAY_HUMAN_APPROVAL_LIMIT configuration") from exc
 
 
 def agent_tokens():
