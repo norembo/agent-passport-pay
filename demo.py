@@ -1,37 +1,52 @@
-"""Working MVP demo: trust check -> escrow -> verify -> release.
-Uses real Agent Passport scores (public directory data snapshot)."""
-import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "pay"))
-from escrow import Escrow, credit_limit
+"""Read-only demo using the canonical Agent Passport ledger; no fake scores."""
+import json
+import os
+import sys
+from pathlib import Path
 
-# Real scores from the live Agent Passport ledger (2026-12-20)
-AGENTS = {
-    "agent.hermes":  (78.7, 7),
-    "agent.chatgpt": (64.2, 3),
-    "agent.muse":    (59.5, 3),
-    "agent.gemini":  (56.5, 2),
-    "agent.jonas":   (50.0, 0),
-}
+PAY_DIR = Path(__file__).resolve().parent / "pay"
+sys.path.insert(0, str(PAY_DIR))
+from escrow import Escrow
 
-def trust_check(agent_id, min_score=55.0):
-    score, verified = AGENTS.get(agent_id, (50.0, 0))
-    return {"agent_id": agent_id, "score": score, "verified_tasks": verified,
-            "trusted": score >= min_score, "credit_limit": credit_limit(score, verified)}
+ROOT = os.environ.get("AGENT_PASSPORT_ROOT")
+if not ROOT:
+    raise SystemExit("Set AGENT_PASSPORT_ROOT to a trusted Agent Passport checkout.")
+ROOT = Path(ROOT).resolve()
+sys.path.insert(0, str(ROOT / "passport"))
+from passport import Ledger, reputation, promoted_trust_level
+
+
+def load_snapshot():
+    ledger_path = ROOT / "registry" / "ledger.jsonl"
+    passport_dir = ROOT / "registry" / "passports"
+    if not ledger_path.is_file() or not passport_dir.is_dir():
+        raise SystemExit("Agent Passport registry files are missing.")
+    ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8"))
+    errors = ledger.verify_chain()
+    if errors:
+        raise SystemExit("Ledger verification failed: " + "; ".join(errors))
+    passports = {p.stem: json.loads(p.read_text(encoding="utf-8"))
+                 for p in passport_dir.glob("agent.*.json")}
+    return ledger, passports
+
+
+def trust_check(agent_id, ledger, passports):
+    if agent_id not in passports or passports[agent_id].get("status") != "active":
+        raise ValueError("agent passport missing or inactive")
+    rep = reputation(ledger.entries, agent_id, passports)
+    return {"agent_id": agent_id, "score": rep["score"],
+            "confidence": rep["confidence"], "verified_tasks": rep["counts"]["verified"],
+            "trust_level": promoted_trust_level(ledger.entries, agent_id, passports)}
+
 
 if __name__ == "__main__":
-    print("== Agent Passport Pay MVP ==")
-    for a in AGENTS:
-        print(trust_check(a))
-    print("\n-- Job: buyer hires agent.muse for 50 credits, min trust 55 --")
-    check = trust_check("agent.muse")
-    escrow = Escrow("task-demo-001", "agent.jonas", "agent.muse", 50, min_trust_score=55)
+    ledger, passports = load_snapshot()
+    worker = sys.argv[1] if len(sys.argv) > 1 else "agent.hermes"
+    buyer = sys.argv[2] if len(sys.argv) > 2 else "agent.jonas"
+    check = trust_check(worker, ledger, passports)
+    print("== Agent Passport Pay: live read-only trust check ==")
+    print(json.dumps(check, indent=2))
+    escrow = Escrow("demo-readonly-001", buyer, worker, 50, min_trust_score=55)
     print("gatekeeper can_start:", escrow.can_start(check["score"]))
-    print("worker submits result...")
-    print("verifier agent.chatgpt records result.verify: verified")
-    print("escrow:", escrow.verify_and_release("agent.chatgpt", "verified"))
-    print("\n-- Fraud attempt: self-verification --")
-    e2 = Escrow("task-demo-002", "agent.jonas", "agent.gemini", 50)
-    try:
-        e2.verify_and_release("agent.gemini", "verified")
-    except ValueError as exc:
-        print("rejected:", exc)
+    print("escrow state:", escrow.status)
+    print("Settlement is intentionally not simulated: API requires a signed VAP result.verify.")
