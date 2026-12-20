@@ -1,29 +1,89 @@
-import json, os, sys, threading, unittest, urllib.request
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "pay"))
-from http.server import HTTPServer
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+sys_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "pay")
+import sys
+sys.path.insert(0, sys_path)
 import api
+from http.server import HTTPServer
+
 
 class ApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        api.DB_PATH = os.path.join(cls.tmp.name, "test.sqlite3")
+        os.environ["AGENT_TOKENS"] = json.dumps({
+            "agent.buyer": "b" * 40, "agent.worker": "w" * 40,
+            "agent.verifier": "v" * 40, "agent.second": "s" * 40
+        })
+        os.environ["HUMAN_APPROVAL_TOKEN"] = "h" * 40
+        os.environ.pop("AGENT_PASSPORT_ROOT", None)
         cls.srv = HTTPServer(("127.0.0.1", 0), api.Handler)
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-    def call(self, method, path, data=None):
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method,
-            data=json.dumps(data).encode() if data else None,
-            headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req) as r:
-            return r.status, json.loads(r.read())
-    def test_flow(self):
-        code, body = self.call("POST", "/escrow", {"task_id": "t-api", "buyer": "agent.jonas",
-                                                   "worker": "agent.muse", "amount": 50})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.tmp.cleanup()
+
+    def call(self, method, path, data=None, token=None):
+        raw = json.dumps(data).encode() if data is not None else None
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
+                                     method=method, data=raw, headers=headers)
+        try:
+            with urllib.request.urlopen(req) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def test_mutations_require_authentication(self):
+        code, body = self.call("POST", "/escrow", {"task_id": "t-unauth",
+            "worker": "agent.worker", "amount": 10})
+        self.assertEqual(code, 401)
+        self.assertEqual(body["error"], "unauthorized")
+
+    def test_buyer_identity_comes_from_token_and_duplicate_rejected(self):
+        payload = {"task_id": "t-api", "worker": "agent.worker", "amount": 50,
+                   "worker_score": 70, "min_trust_score": 55}
+        code, body = self.call("POST", "/escrow", payload, "b" * 40)
         self.assertEqual((code, body["status"]), (201, "held"))
-        code, body = self.call("POST", "/escrow/t-api/verify",
-                               {"verifier": "agent.chatgpt", "outcome": "verified"})
-        self.assertEqual(body["status"], "released")
-        code, body = self.call("GET", "/credit/agent.hermes?score=78.7&verified_tasks=7")
-        self.assertGreater(body["credit_limit"], 0)
+        code, body = self.call("POST", "/escrow", payload, "b" * 40)
+        self.assertEqual(code, 409)
+
+    def test_invalid_amount_rejected(self):
+        code, _ = self.call("POST", "/escrow", {"task_id": "t-zero",
+            "worker": "agent.worker", "amount": -2}, "b" * 40)
+        self.assertEqual(code, 400)
+
+    def test_buyer_cannot_verify_and_missing_ledger_fails_closed(self):
+        self.call("POST", "/escrow", {"task_id": "t-verify",
+            "worker": "agent.worker", "amount": 50}, "b" * 40)
+        code, _ = self.call("POST", "/escrow/t-verify/verify",
+                            {"outcome": "verified"}, "b" * 40)
+        self.assertEqual(code, 400)
+        code, _ = self.call("POST", "/escrow/t-verify/verify",
+                            {"outcome": "verified"}, "v" * 40)
+        self.assertEqual(code, 503)
+        code, body = self.call("GET", "/escrow/t-verify", token="b" * 40)
+        self.assertEqual(body["status"], "held")
+
+    def test_private_escrow_read_is_scoped(self):
+        self.call("POST", "/escrow", {"task_id": "t-private",
+            "worker": "agent.worker", "amount": 50}, "b" * 40)
+        code, _ = self.call("GET", "/escrow/t-private", token="v" * 40)
+        self.assertEqual(code, 403)
+        code, body = self.call("GET", "/escrow/t-private", token="b" * 40)
+        self.assertEqual((code, body["status"]), (200, "held"))
+
 
 if __name__ == "__main__":
     unittest.main()
