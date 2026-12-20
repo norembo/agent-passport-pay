@@ -54,9 +54,11 @@ class ApiTest(unittest.TestCase):
 
     def test_buyer_identity_comes_from_token_and_duplicate_rejected(self):
         payload = {"task_id": "t-api", "worker": "agent.worker", "amount": 50,
-                   "min_trust_score": 55}
+                   "min_trust_score": 55, "human_approval_limit": 999999}
         code, body = self.call("POST", "/escrow", payload, "b" * 40)
         self.assertEqual((code, body["status"]), (201, "held"))
+        _, stored = self.call("GET", "/escrow/t-api", token="b" * 40)
+        self.assertEqual(stored["human_approval_limit"], 100.0)
         code, body = self.call("POST", "/escrow", payload, "b" * 40)
         self.assertEqual(code, 409)
 
