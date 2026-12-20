@@ -17,6 +17,7 @@ class ApiTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         api.DB_PATH = os.path.join(cls.tmp.name, "test.sqlite3")
+        api.read_agent_trust = lambda agent_id: {"agent_id": agent_id, "score": 70.0, "confidence": 0.8, "verified_tasks": 5, "trust_level": "verified"}
         os.environ["AGENT_TOKENS"] = json.dumps({
             "agent.buyer": "b" * 40, "agent.worker": "w" * 40,
             "agent.verifier": "v" * 40, "agent.second": "s" * 40
@@ -53,7 +54,7 @@ class ApiTest(unittest.TestCase):
 
     def test_buyer_identity_comes_from_token_and_duplicate_rejected(self):
         payload = {"task_id": "t-api", "worker": "agent.worker", "amount": 50,
-                   "worker_score": 70, "min_trust_score": 55}
+                   "min_trust_score": 55}
         code, body = self.call("POST", "/escrow", payload, "b" * 40)
         self.assertEqual((code, body["status"]), (201, "held"))
         code, body = self.call("POST", "/escrow", payload, "b" * 40)
