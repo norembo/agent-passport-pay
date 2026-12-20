@@ -98,6 +98,8 @@ class Escrow:
     def approve_human(self, approved: bool, approver: str) -> str:
         if self.status != "awaiting_human" or self.pending_outcome != "verified":
             raise ValueError("no human approval is pending")
+        if not isinstance(approved, bool):
+            raise ValueError("approved must be a boolean")
         if approved is not True:
             self.status = "refunded"
             self.pending_outcome = None
