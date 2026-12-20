@@ -7,7 +7,8 @@ payment processor** and does not move real money.
 ## Settlement flow
 
 1. Buyer creates an escrow. The buyer identity is taken from its bearer token,
-   never from request JSON.
+   never from request JSON. Server policy sets the minimum trust floor and
+   human-approval limit; the buyer cannot weaken either.
 2. The API stores escrow state in SQLite and rejects duplicate task IDs.
 3. Worker eligibility and credit limits are calculated from the canonical ledger; clients cannot submit their own trust scores.
 4. A verifier submits a signed Ed25519 VAP `result.verify` message. The API
@@ -38,6 +39,8 @@ https://github.com/norembo/agent-passport and per-agent high-entropy tokens:
 export AGENT_PASSPORT_ROOT=/absolute/path/to/agent-passport
 export AGENT_TOKENS='{"agent.buyer":"<at-least-32-random-characters>","agent.worker":"<at-least-32-random-characters>","agent.verifier":"<at-least-32-random-characters>"}'
 export HUMAN_APPROVAL_TOKEN="<separate-at-least-32-random-characters>"
+export PAY_MIN_TRUST_SCORE=50
+export PAY_HUMAN_APPROVAL_LIMIT=100
 export PAY_DB_PATH=/absolute/path/to/pay.sqlite3
 python pay/api.py
 ```
