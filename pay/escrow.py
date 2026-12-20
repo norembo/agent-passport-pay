@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import math
 import re
 
-AGENT_ID = re.compile(r"^agent\\.[a-z0-9_-]+$")
+AGENT_ID = re.compile(r"^agent\.[a-z0-9_-]+$")
 OUTCOMES = {"verified", "rejected", "disputed"}
 
 
