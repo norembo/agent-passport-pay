@@ -15,6 +15,7 @@ from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, os.path.dirname(__file__))
 from escrow import Escrow, credit_limit
+from ledger_adapter import append_verified_result
 
 DB_PATH = os.environ.get("PAY_DB_PATH", os.path.join(os.path.dirname(__file__), "pay.sqlite3"))
 MAX_BODY = 64 * 1024
@@ -151,11 +152,16 @@ class Handler(BaseHTTPRequestHandler):
             if action == "verify":
                 if role != "agent":
                     return self._json(403, {"error": "agent_verifier_required"})
-                status = escrow.verify_and_release(actor, data.get("outcome"))
+                outcome = data.get("outcome")
+                if outcome in {"verified", "rejected"}:
+                    append_verified_result(escrow, actor, data, outcome)
+                status = escrow.verify_and_release(actor, outcome)
             elif action == "resolve":
                 if role != "agent":
                     return self._json(403, {"error": "agent_verifier_required"})
-                status = escrow.resolve_dispute(actor, data.get("outcome"))
+                outcome = data.get("outcome")
+                append_verified_result(escrow, actor, data, outcome)
+                status = escrow.resolve_dispute(actor, outcome)
             elif action == "human-approval":
                 if role != "human":
                     return self._json(403, {"error": "human_approval_required"})
