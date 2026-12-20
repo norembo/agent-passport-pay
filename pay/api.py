@@ -15,7 +15,7 @@ from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, os.path.dirname(__file__))
 from escrow import Escrow, credit_limit
-from ledger_adapter import append_verified_result
+from ledger_adapter import append_verified_result, read_agent_trust
 
 DB_PATH = os.environ.get("PAY_DB_PATH", os.path.join(os.path.dirname(__file__), "pay.sqlite3"))
 MAX_BODY = 64 * 1024
@@ -130,10 +130,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("invalid task_id")
                 if not isinstance(worker, str):
                     raise ValueError("worker is required")
+                trust = read_agent_trust(worker)
                 escrow = Escrow(task_id, actor, worker, data.get("amount"),
                                 data.get("min_trust_score", 50),
                                 data.get("human_approval_limit", 100))
-                if not escrow.can_start(data.get("worker_score", 50)):
+                if not escrow.can_start(trust["score"]):
                     raise ValueError("worker does not meet trust threshold")
                 try:
                     self._save_new(escrow)
@@ -200,14 +201,15 @@ class Handler(BaseHTTPRequestHandler):
             agent_id = u.path.split("/")[2]
             if agent_id != identity[1]:
                 return self._json(403, {"error": "cannot_query_other_agent"})
-            q = parse_qs(u.query)
             try:
-                score = float(q.get("score", ["50"])[0])
-                verified = int(q.get("verified_tasks", ["0"])[0])
-                result = credit_limit(score, verified)
-            except (ValueError, TypeError):
-                return self._json(400, {"error": "invalid_credit_inputs"})
-            return self._json(200, {"agent_id": agent_id, "credit_limit": result})
+                trust = read_agent_trust(agent_id)
+                result = credit_limit(trust["score"], trust["verified_tasks"])
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(200, {"agent_id": agent_id, "credit_limit": result,
+                                    "score": trust["score"],
+                                    "verified_tasks": trust["verified_tasks"],
+                                    "trust_level": trust["trust_level"]})
         return self._json(404, {"error": "not_found"})
 
     def log_message(self, *args):
