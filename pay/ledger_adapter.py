@@ -95,3 +95,35 @@ def append_verified_result(escrow, actor, data, outcome):
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
     return entry
+
+
+
+def read_agent_trust(agent_id):
+    """Return trust computed from the canonical, verified ledger only."""
+    root_value = os.environ.get("AGENT_PASSPORT_ROOT")
+    if not root_value:
+        raise RuntimeError("ledger integration disabled: set AGENT_PASSPORT_ROOT")
+    root, passport_module, _ = _load_protocol(root_value)
+    passport_path = root / "registry" / "passports" / (agent_id + ".json")
+    ledger_path = root / "registry" / "ledger.jsonl"
+    if not passport_path.is_file() or not ledger_path.is_file():
+        raise RuntimeError("agent passport or canonical ledger not found")
+    passport = json.loads(passport_path.read_text(encoding="utf-8"))
+    if passport.get("agent_id") != agent_id or passport.get("status") != "active":
+        raise ValueError("agent passport is not active")
+    errors = passport_module.validate_passport(passport)
+    if errors:
+        raise ValueError("invalid agent passport: " + "; ".join(errors))
+    ledger = passport_module.Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8"))
+    chain_errors = ledger.verify_chain()
+    if chain_errors:
+        raise RuntimeError("canonical ledger chain invalid: " + "; ".join(chain_errors))
+    passports_dir = root / "registry" / "passports"
+    passports = {p.stem: json.loads(p.read_text(encoding="utf-8"))
+                 for p in passports_dir.glob("agent.*.json")}
+    rep = passport_module.reputation(ledger.entries, agent_id, passports)
+    return {"agent_id": agent_id, "score": rep["score"],
+            "confidence": rep["confidence"],
+            "verified_tasks": rep["counts"]["verified"],
+            "trust_level": passport_module.promoted_trust_level(
+                ledger.entries, agent_id, passports)}
