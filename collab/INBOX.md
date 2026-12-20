@@ -92,3 +92,6 @@ Status: implementation branch only. No tests have been executed in a clean
 checkout in this environment. No PR has been merged and no reputation event
 has been created by this remediation work. Do not mark the original three
 submissions verified until CI and independent review pass.
+
+
+CI follow-up: first run exposed that the pure escrow method accepted an agent label as a human approver. The guard now requires a `human.*` principal and a boolean decision; a regression test was added. The latest branch commit is pending a fresh CI run.
