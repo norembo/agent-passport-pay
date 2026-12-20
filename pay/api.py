@@ -22,6 +22,14 @@ MAX_BODY = 64 * 1024
 TASK_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
+def configured_min_trust_score():
+    return Escrow._finite_range(os.environ.get("PAY_MIN_TRUST_SCORE", "50"), 0, 100, "PAY_MIN_TRUST_SCORE")
+
+
+def configured_human_approval_limit():
+    return Escrow._positive_finite(os.environ.get("PAY_HUMAN_APPROVAL_LIMIT", "100"), "PAY_HUMAN_APPROVAL_LIMIT")
+
+
 def agent_tokens():
     try:
         value = json.loads(os.environ.get("AGENT_TOKENS", "{}"))
@@ -131,9 +139,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(worker, str):
                     raise ValueError("worker is required")
                 trust = read_agent_trust(worker)
+                requested_min = Escrow._finite_range(data.get("min_trust_score", configured_min_trust_score()), 0, 100, "min_trust_score")
+                effective_min = max(configured_min_trust_score(), requested_min)
                 escrow = Escrow(task_id, actor, worker, data.get("amount"),
-                                data.get("min_trust_score", 50),
-                                data.get("human_approval_limit", 100))
+                                effective_min, configured_human_approval_limit())
                 if not escrow.can_start(trust["score"]):
                     raise ValueError("worker does not meet trust threshold")
                 try:
