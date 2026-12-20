@@ -35,6 +35,8 @@ class EscrowTest(unittest.TestCase):
         self.assertEqual(e.verify_and_release("agent.verifier", "verified"), "awaiting_human")
         with self.assertRaises(ValueError):
             e.approve_human(True, "agent.verifier")
+        with self.assertRaises(ValueError):
+            e.approve_human("yes", "human.operator")
         self.assertEqual(e.approve_human(True, "human.operator"), "released")
 
     def test_human_can_reject_pending_release(self):
