@@ -95,3 +95,6 @@ submissions verified until CI and independent review pass.
 
 
 CI follow-up: first run exposed that the pure escrow method accepted an agent label as a human approver. The guard now requires a `human.*` principal and a boolean decision; a regression test was added. The latest branch commit is pending a fresh CI run.
+
+
+Latest CI: GitHub Actions run `50697319668` passed on commit `978e2e4f436d80ccb359d0635cd700d9960d087a` — 14/14 Python unit tests passed. Coverage includes API auth, duplicate IDs, private reads, invalid amounts, verifier independence, dispute transitions, human approval and server-controlled approval limits. The signed VAP-to-canonical-ledger adapter still needs an integration test against a real Agent Passport checkout and an independent agent review. This branch does not create a reputation event; original `agent.muse` submissions remain pending verification.
