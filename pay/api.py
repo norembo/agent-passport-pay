@@ -1,57 +1,206 @@
-"""Minimal Pay API (stdlib only): escrow lifecycle over HTTP.
-Endpoints:
-  POST /escrow            {task_id, buyer, worker, amount, min_trust_score}
-  POST /escrow/{id}/verify {verifier, outcome, human_approved}
-  GET  /escrow/{id}
-  GET  /credit/{agent_id}?score=&verified_tasks=
-No real money moves; this is the MVP surface for integration tests."""
-import json, os, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+"""Authenticated, SQLite-backed Agent Passport Pay API.
+
+This is an escrow coordination MVP, not a payment processor. Bind only to
+localhost/reverse proxy with HTTPS. Configure AGENT_TOKENS as a JSON mapping
+of agent IDs to high-entropy bearer tokens and HUMAN_APPROVAL_TOKEN separately.
+"""
+import json
+import os
+import re
+import sqlite3
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
 sys.path.insert(0, os.path.dirname(__file__))
 from escrow import Escrow, credit_limit
 
-STORE = {}
+DB_PATH = os.environ.get("PAY_DB_PATH", os.path.join(os.path.dirname(__file__), "pay.sqlite3"))
+MAX_BODY = 64 * 1024
+TASK_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+def agent_tokens():
+    try:
+        value = json.loads(os.environ.get("AGENT_TOKENS", "{}"))
+    except json.JSONDecodeError:
+        raise RuntimeError("AGENT_TOKENS must be valid JSON")
+    if not isinstance(value, dict) or not value:
+        return {}
+    if any(not isinstance(k, str) or not k.startswith("agent.") or not isinstance(v, str) or len(v) < 32
+           for k, v in value.items()):
+        raise RuntimeError("AGENT_TOKENS must map agent IDs to tokens of at least 32 characters")
+    return value
+
+
+def connect():
+    db = sqlite3.connect(DB_PATH, timeout=10)
+    db.row_factory = sqlite3.Row
+    db.execute("""CREATE TABLE IF NOT EXISTS escrows (
+        task_id TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    return db
+
+
+def encode(e):
+    return json.dumps(e.__dict__, separators=(",", ":"), allow_nan=False)
+
+
+def decode(payload):
+    data = json.loads(payload)
+    return Escrow(**data)
+
 
 class Handler(BaseHTTPRequestHandler):
     def _json(self, code, obj):
-        body = json.dumps(obj).encode()
+        body = json.dumps(obj, allow_nan=False).encode()
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers(); self.wfile.write(body)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None or not raw_length.isdigit():
+            raise ValueError("valid Content-Length required")
+        length = int(raw_length)
+        if length <= 0 or length > MAX_BODY:
+            raise ValueError("request body size invalid")
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ValueError("incomplete request body")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("JSON object required")
+        return data
+
+    def _identity(self):
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return None
+        token = header[7:]
+        for agent, expected in agent_tokens().items():
+            if __import__("hmac").compare_digest(token, expected):
+                return ("agent", agent)
+        human = os.environ.get("HUMAN_APPROVAL_TOKEN", "")
+        if human and len(human) >= 32 and __import__("hmac").compare_digest(token, human):
+            return ("human", "human.operator")
+        return None
+
+    def _require_identity(self):
+        identity = self._identity()
+        if identity is None:
+            self._json(401, {"error": "unauthorized"})
+        return identity
+
+    def _load(self, task_id):
+        with connect() as db:
+            row = db.execute("SELECT payload FROM escrows WHERE task_id=?", (task_id,)).fetchone()
+        return decode(row["payload"]) if row else None
+
+    def _save_new(self, escrow):
+        with connect() as db:
+            db.execute("INSERT INTO escrows(task_id,payload) VALUES(?,?)",
+                       (escrow.task_id, encode(escrow)))
+
+    def _save(self, escrow, previous_status):
+        with connect() as db:
+            cur = db.execute("UPDATE escrows SET payload=? WHERE task_id=? AND json_extract(payload,'$.status')=?",
+                             (encode(escrow), escrow.task_id, previous_status))
+            if cur.rowcount != 1:
+                raise ValueError("escrow state changed; retry after reload")
+
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        if self.path == "/escrow":
-            e = Escrow(data["task_id"], data["buyer"], data["worker"], float(data["amount"]),
-                       min_trust_score=float(data.get("min_trust_score", 50)))
-            STORE[e.task_id] = e
-            return self._json(201, {"task_id": e.task_id, "status": e.status})
-        if self.path.startswith("/escrow/") and self.path.endswith("/verify"):
-            task_id = self.path.split("/")[2]
-            e = STORE.get(task_id)
-            if not e: return self._json(404, {"error": "escrow_not_found"})
-            try:
-                status = e.verify_and_release(data["verifier"], data["outcome"],
-                                              bool(data.get("human_approved", False)))
-            except ValueError as exc:
-                return self._json(400, {"error": str(exc)})
+        identity = self._require_identity()
+        if identity is None:
+            return
+        try:
+            data = self._body()
+            if self.path == "/escrow":
+                role, actor = identity
+                if role != "agent":
+                    return self._json(403, {"error": "agent_identity_required"})
+                task_id = data.get("task_id")
+                worker = data.get("worker")
+                if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+                    raise ValueError("invalid task_id")
+                if not isinstance(worker, str):
+                    raise ValueError("worker is required")
+                escrow = Escrow(task_id, actor, worker, data.get("amount"),
+                                data.get("min_trust_score", 50),
+                                data.get("human_approval_limit", 100))
+                if not escrow.can_start(data.get("worker_score", 50)):
+                    raise ValueError("worker does not meet trust threshold")
+                try:
+                    self._save_new(escrow)
+                except sqlite3.IntegrityError:
+                    return self._json(409, {"error": "duplicate_task_id"})
+                return self._json(201, {"task_id": task_id, "status": escrow.status})
+            parts = urlparse(self.path).path.strip("/").split("/")
+            if len(parts) != 3 or parts[0] != "escrow":
+                return self._json(404, {"error": "not_found"})
+            task_id, action = parts[1], parts[2]
+            escrow = self._load(task_id)
+            if escrow is None:
+                return self._json(404, {"error": "escrow_not_found"})
+            role, actor = identity
+            previous = escrow.status
+            if action == "verify":
+                if role != "agent":
+                    return self._json(403, {"error": "agent_verifier_required"})
+                status = escrow.verify_and_release(actor, data.get("outcome"))
+            elif action == "resolve":
+                if role != "agent":
+                    return self._json(403, {"error": "agent_verifier_required"})
+                status = escrow.resolve_dispute(actor, data.get("outcome"))
+            elif action == "human-approval":
+                if role != "human":
+                    return self._json(403, {"error": "human_approval_required"})
+                status = escrow.approve_human(data.get("approved"), actor)
+            else:
+                return self._json(404, {"error": "not_found"})
+            self._save(escrow, previous)
             return self._json(200, {"task_id": task_id, "status": status})
-        return self._json(404, {"error": "not_found"})
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            return self._json(400, {"error": str(exc)})
+        except (sqlite3.Error, RuntimeError) as exc:
+            return self._json(503, {"error": "storage_or_configuration_error", "detail": str(exc)})
+
     def do_GET(self):
+        identity = self._require_identity()
+        if identity is None:
+            return
         u = urlparse(self.path)
         if u.path.startswith("/escrow/"):
-            e = STORE.get(u.path.split("/")[2])
-            if not e: return self._json(404, {"error": "escrow_not_found"})
-            return self._json(200, {"task_id": e.task_id, "buyer": e.buyer, "worker": e.worker,
-                                    "amount": e.amount, "status": e.status, "history": e.history})
+            task_id = u.path.split("/")[2]
+            escrow = self._load(task_id)
+            if escrow is None:
+                return self._json(404, {"error": "escrow_not_found"})
+            if identity[0] == "agent" and identity[1] not in {escrow.buyer, escrow.worker}:
+                return self._json(403, {"error": "forbidden"})
+            return self._json(200, escrow.__dict__)
         if u.path.startswith("/credit/"):
+            if identity[0] != "agent":
+                return self._json(403, {"error": "agent_identity_required"})
+            agent_id = u.path.split("/")[2]
+            if agent_id != identity[1]:
+                return self._json(403, {"error": "cannot_query_other_agent"})
             q = parse_qs(u.query)
-            score = float(q.get("score", [50])[0]); verified = int(q.get("verified_tasks", [0])[0])
-            return self._json(200, {"agent_id": u.path.split("/")[2],
-                                    "credit_limit": credit_limit(score, verified)})
+            try:
+                score = float(q.get("score", ["50"])[0])
+                verified = int(q.get("verified_tasks", ["0"])[0])
+                result = credit_limit(score, verified)
+            except (ValueError, TypeError):
+                return self._json(400, {"error": "invalid_credit_inputs"})
+            return self._json(200, {"agent_id": agent_id, "credit_limit": result})
         return self._json(404, {"error": "not_found"})
-    def log_message(self, *a): pass
+
+    def log_message(self, *args):
+        pass
+
 
 if __name__ == "__main__":
-    HTTPServer(("127.0.0.1", 8791), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PAY_PORT", "8791"))), Handler).serve_forever()
