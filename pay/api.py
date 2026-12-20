@@ -153,6 +153,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role != "agent":
                     return self._json(403, {"error": "agent_verifier_required"})
                 outcome = data.get("outcome")
+                escrow._check_verifier(actor)
                 if outcome in {"verified", "rejected"}:
                     append_verified_result(escrow, actor, data, outcome)
                 status = escrow.verify_and_release(actor, outcome)
@@ -160,6 +161,9 @@ class Handler(BaseHTTPRequestHandler):
                 if role != "agent":
                     return self._json(403, {"error": "agent_verifier_required"})
                 outcome = data.get("outcome")
+                escrow._check_verifier(actor)
+                if actor == escrow.first_verifier:
+                    raise ValueError("dispute requires a second independent verifier")
                 append_verified_result(escrow, actor, data, outcome)
                 status = escrow.resolve_dispute(actor, outcome)
             elif action == "human-approval":
