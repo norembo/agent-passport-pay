@@ -3,6 +3,7 @@
 Requires AGENT_PASSPORT_ROOT to point at a trusted checkout of norembo/agent-passport.
 Verifier identity is authenticated by an Ed25519-signed VAP result.verify message.
 """
+import importlib.util
 import json
 import os
 import sys
@@ -16,11 +17,13 @@ def _load_protocol(root):
     sdk_dir = root / "sdk" / "python"
     if not (passport_dir / "passport.py").is_file() or not (sdk_dir / "vap.py").is_file():
         raise RuntimeError("AGENT_PASSPORT_ROOT is not a valid Agent Passport checkout")
-    for path in (str(passport_dir), str(sdk_dir)):
-        if path not in sys.path:
-            sys.path.insert(0, path)
-    import passport as passport_module
-    import vap
+    def load(name, path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    passport_module = load("agent_passport_core", passport_dir / "passport.py")
+    vap = load("agent_passport_vap", sdk_dir / "vap.py")
     return root, passport_module, vap
 
 
@@ -36,6 +39,15 @@ def append_verified_result(escrow, actor, data, outcome):
     passport = json.loads(passport_path.read_text(encoding="utf-8"))
     if passport.get("agent_id") != actor or passport.get("status") != "active":
         raise ValueError("verifier passport is not active")
+    passport_errors = passport_module.validate_passport(passport)
+    if passport_errors:
+        raise ValueError("invalid verifier passport: " + "; ".join(passport_errors))
+    worker_path = root / "registry" / "passports" / (escrow.worker + ".json")
+    if not worker_path.is_file():
+        raise ValueError("worker passport not found")
+    worker_passport = json.loads(worker_path.read_text(encoding="utf-8"))
+    if worker_passport.get("agent_id") != escrow.worker or worker_passport.get("status") != "active":
+        raise ValueError("worker passport is not active")
     public = passport.get("public_key") or {}
     if public.get("algorithm") != "ed25519" or not public.get("key"):
         raise ValueError("verifier passport must have an active Ed25519 key")
