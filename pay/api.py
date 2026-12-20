@@ -206,6 +206,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = credit_limit(trust["score"], trust["verified_tasks"])
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
+            except (RuntimeError, sqlite3.Error) as exc:
+                return self._json(503, {"error": "ledger_unavailable", "detail": str(exc)})
             return self._json(200, {"agent_id": agent_id, "credit_limit": result,
                                     "score": trust["score"],
                                     "verified_tasks": trust["verified_tasks"],
