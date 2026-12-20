@@ -1,0 +1,84 @@
+"""Strict bridge to the canonical Agent Passport VAP + append-only ledger.
+
+Requires AGENT_PASSPORT_ROOT to point at a trusted checkout of norembo/agent-passport.
+Verifier identity is authenticated by an Ed25519-signed VAP result.verify message.
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+
+def _load_protocol(root):
+    root = Path(root).resolve()
+    passport_dir = root / "passport"
+    sdk_dir = root / "sdk" / "python"
+    if not (passport_dir / "passport.py").is_file() or not (sdk_dir / "vap.py").is_file():
+        raise RuntimeError("AGENT_PASSPORT_ROOT is not a valid Agent Passport checkout")
+    for path in (str(passport_dir), str(sdk_dir)):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    import passport as passport_module
+    import vap
+    return root, passport_module, vap
+
+
+def append_verified_result(escrow, actor, data, outcome):
+    root_value = os.environ.get("AGENT_PASSPORT_ROOT")
+    if not root_value:
+        raise RuntimeError("ledger integration disabled: set AGENT_PASSPORT_ROOT")
+    root, passport_module, vap = _load_protocol(root_value)
+    passport_path = root / "registry" / "passports" / (actor + ".json")
+    ledger_path = root / "registry" / "ledger.jsonl"
+    if not passport_path.is_file() or not ledger_path.is_file():
+        raise RuntimeError("verifier passport or canonical ledger not found")
+    passport = json.loads(passport_path.read_text(encoding="utf-8"))
+    if passport.get("agent_id") != actor or passport.get("status") != "active":
+        raise ValueError("verifier passport is not active")
+    public = passport.get("public_key") or {}
+    if public.get("algorithm") != "ed25519" or not public.get("key"):
+        raise ValueError("verifier passport must have an active Ed25519 key")
+    msg = data.get("vap_message")
+    if not isinstance(msg, dict):
+        raise ValueError("signed vap_message is required")
+    errors = vap.validate(msg)
+    if errors:
+        raise ValueError("invalid VAP message: " + "; ".join(errors))
+    if msg.get("type") != "result.verify" or msg.get("from") != actor:
+        raise ValueError("VAP message must be result.verify from authenticated verifier")
+    if msg.get("to") != escrow.worker or (msg.get("task") or {}).get("id") != escrow.task_id:
+        raise ValueError("VAP message worker/task does not match escrow")
+    if msg.get("verified") is not (outcome == "verified"):
+        raise ValueError("VAP verified flag does not match escrow outcome")
+    if not vap.verify_ed25519(msg, public["key"]):
+        raise ValueError("invalid Ed25519 VAP signature")
+    ledger = passport_module.Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8"))
+    chain_errors = ledger.verify_chain()
+    if chain_errors:
+        raise RuntimeError("canonical ledger chain invalid: " + "; ".join(chain_errors))
+    for entry in ledger.entries:
+        if entry.get("type") == "task_outcome" and entry.get("task_id") == escrow.task_id and entry.get("worker") == escrow.worker:
+            if entry.get("outcome") == ("verified" if outcome == "verified" else "verification_rejected"):
+                return entry
+            raise ValueError("task already has a conflicting ledger outcome")
+    complexity = data.get("complexity", 1)
+    quality = data.get("quality")
+    if isinstance(complexity, bool) or not isinstance(complexity, int) or not 1 <= complexity <= 5:
+        raise ValueError("complexity must be an integer from 1 to 5")
+    if quality is not None and (isinstance(quality, bool) or not isinstance(quality, (int, float)) or not 0 <= quality <= 1):
+        raise ValueError("quality must be between 0 and 1")
+    entry = ledger.append_from_vap_verify(msg, complexity=complexity,
+                                          on_time=data.get("on_time"), quality=quality)
+    serialized = ledger.to_jsonl()
+    fd, tmp_name = tempfile.mkstemp(prefix="ledger-", suffix=".jsonl", dir=str(ledger_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(serialized)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_name, ledger_path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+    return entry
