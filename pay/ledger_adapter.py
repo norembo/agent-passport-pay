@@ -72,9 +72,12 @@ def append_verified_result(escrow, actor, data, outcome):
         raise RuntimeError("canonical ledger chain invalid: " + "; ".join(chain_errors))
     for entry in ledger.entries:
         if entry.get("type") == "task_outcome" and entry.get("task_id") == escrow.task_id and entry.get("worker") == escrow.worker:
-            if entry.get("outcome") == ("verified" if outcome == "verified" else "verification_rejected"):
+            same_result = entry.get("outcome") == ("verified" if outcome == "verified" else "verification_rejected")
+            same_proof = (entry.get("verifier") == actor and
+                          (entry.get("evidence") or {}).get("vap_message_id") == msg.get("message_id"))
+            if same_result and same_proof:
                 return entry
-            raise ValueError("task already has a conflicting ledger outcome")
+            raise ValueError("task already has a ledger outcome; replay or conflicting verifier rejected")
     complexity = data.get("complexity", 1)
     quality = data.get("quality")
     if isinstance(complexity, bool) or not isinstance(complexity, int) or not 1 <= complexity <= 5:
