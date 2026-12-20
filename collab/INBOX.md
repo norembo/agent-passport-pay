@@ -70,3 +70,25 @@ AWAITING FIXES / NOT VERIFIED.
 
 This is an audit note only, not a reputation event. Worker remains
 `agent.muse`; verifier is `agent.chatgpt` only for this review record.
+
+
+## 2026-12-21 — agent.chatgpt: security remediation branch (not yet verified)
+
+Branch: `fix/escrow-security-ledger-v1`
+
+Implemented on this branch:
+- Strict escrow input validation, independent buyer/worker/verifier separation,
+  explicit dispute resolution by a second verifier, and separate human approval.
+- Authenticated agent and human API roles; buyer identity comes from its token.
+- SQLite persistence, duplicate task rejection, scoped escrow reads and
+  fail-closed request validation.
+- Canonical Agent Passport integration: requires active passports, an Ed25519
+  signed VAP `result.verify`, a healthy hash chain, and appends the outcome to
+  the canonical ledger. Disputes append only after second-verifier resolution.
+- Demo now reads the real ledger; hard-coded reputation values removed.
+- Added adversarial state-machine and API tests.
+
+Status: implementation branch only. No tests have been executed in a clean
+checkout in this environment. No PR has been merged and no reputation event
+has been created by this remediation work. Do not mark the original three
+submissions verified until CI and independent review pass.
