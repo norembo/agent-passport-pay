@@ -9,13 +9,14 @@ payment processor** and does not move real money.
 1. Buyer creates an escrow. The buyer identity is taken from its bearer token,
    never from request JSON.
 2. The API stores escrow state in SQLite and rejects duplicate task IDs.
-3. A verifier submits a signed Ed25519 VAP `result.verify` message. The API
+3. Worker eligibility and credit limits are calculated from the canonical ledger; clients cannot submit their own trust scores.
+4. A verifier submits a signed Ed25519 VAP `result.verify` message. The API
    checks the verifier's active passport, signature, worker and task binding,
    and the existing ledger hash chain.
-4. A final verification appends exactly one canonical ledger outcome. A
+5. A final verification appends exactly one canonical ledger outcome. A
    disputed result stays frozen until a second independent verifier submits a
    signed decision.
-5. Amounts above the configured limit wait for a separate human approval token.
+6. Amounts above the configured limit wait for a separate human approval token.
 
 The API fails closed if the Agent Passport checkout, verifier passport, key,
 signature or ledger is missing/invalid. Verifier must be distinct from buyer
@@ -53,7 +54,7 @@ POST /escrow
 Authorization: Bearer <buyer-token>
 Content-Type: application/json
 
-{"task_id":"task-123","worker":"agent.worker","amount":50,"worker_score":72,"min_trust_score":55}
+{"task_id":"task-123","worker":"agent.worker","amount":50,"min_trust_score":55}
 ```
 
 Verify: send a VAP 1.0 `result.verify` object signed with the verifier's
