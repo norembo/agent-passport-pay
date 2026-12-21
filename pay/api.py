@@ -187,10 +187,14 @@ class Handler(BaseHTTPRequestHandler):
                 escrow._check_verifier(actor)
                 if outcome not in {"verified", "rejected", "disputed"}:
                     raise ValueError("outcome must be verified, rejected, or disputed")
-                # All verifier decisions, including disputes, require an
-                # active passport and signed VAP proof. Disputes are not ledger outcomes.
-                append_verified_result(escrow, actor, data, outcome)
+                # All verifier decisions require signed VAP proof. For large
+                # verified escrows the ledger append is deferred until human
+                # approval, so reputation is never granted on a refund.
+                defer = outcome == "verified" and escrow.amount > escrow.human_approval_limit
+                append_verified_result(escrow, actor, data, outcome, append=not defer)
                 status = escrow.verify_and_release(actor, outcome)
+                if defer and status == "awaiting_human":
+                    escrow.pending_proof = {"actor": actor, "data": data}
             elif action == "resolve":
                 if role != "agent":
                     return self._json(403, {"error": "agent_verifier_required"})
@@ -202,12 +206,19 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("dispute requires a second independent verifier")
                 if outcome not in {"verified", "rejected"}:
                     raise ValueError("resolution must be verified or rejected")
-                append_verified_result(escrow, actor, data, outcome)
+                defer = outcome == "verified" and escrow.amount > escrow.human_approval_limit
+                append_verified_result(escrow, actor, data, outcome, append=not defer)
                 status = escrow.resolve_dispute(actor, outcome)
+                if defer and status == "awaiting_human":
+                    escrow.pending_proof = {"actor": actor, "data": data}
             elif action == "human-approval":
                 if role != "human":
                     return self._json(403, {"error": "human_approval_required"})
+                if data.get("approved") is True and escrow.pending_proof:
+                    proof = escrow.pending_proof
+                    append_verified_result(escrow, proof["actor"], proof["data"], "verified")
                 status = escrow.approve_human(data.get("approved"), actor)
+                escrow.pending_proof = None
             else:
                 return self._json(404, {"error": "not_found"})
             self._save(escrow, previous)

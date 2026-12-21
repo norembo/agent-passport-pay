@@ -19,6 +19,7 @@ class Escrow:
     history: list = field(default_factory=list)
     pending_outcome: str | None = None
     first_verifier: str | None = None
+    pending_proof: dict | None = None
 
     def __post_init__(self):
         for field_name, value in (("task_id", self.task_id), ("buyer", self.buyer), ("worker", self.worker)):
@@ -34,6 +35,8 @@ class Escrow:
 
     @staticmethod
     def _positive_finite(value, name):
+        if isinstance(value, bool):
+            raise ValueError(f"{name} must be a finite positive number")
         try:
             value = float(value)
         except (TypeError, ValueError):

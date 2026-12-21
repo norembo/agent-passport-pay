@@ -28,7 +28,7 @@ def _load_protocol(root):
     return root, passport_module, vap
 
 
-def append_verified_result(escrow, actor, data, outcome):
+def append_verified_result(escrow, actor, data, outcome, append=True):
     root_value = os.environ.get("AGENT_PASSPORT_ROOT")
     if not root_value:
         raise RuntimeError("ledger integration disabled: set AGENT_PASSPORT_ROOT")
@@ -71,8 +71,14 @@ def append_verified_result(escrow, actor, data, outcome):
         raise ValueError("invalid Ed25519 VAP signature")
     # A dispute is a signed freeze request, not a reputation outcome. Verify
     # the proof but do not append a task_outcome until the second verifier resolves it.
-    if outcome == "disputed":
+    if outcome == "disputed" or not append:
         return None
+    # Verifier trust floor: a fresh sybil passport (score 50, no verified
+    # work) cannot settle escrow. Configurable, default above newcomer score.
+    verifier_trust = read_agent_trust(actor)
+    floor = float(os.environ.get("PAY_VERIFIER_MIN_TRUST", "55"))
+    if verifier_trust["score"] < floor or verifier_trust["verified_tasks"] < 1:
+        raise ValueError("verifier does not meet trust floor")
     ledger = passport_module.Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8"))
     chain_errors = ledger.verify_chain()
     if chain_errors:
@@ -87,10 +93,10 @@ def append_verified_result(escrow, actor, data, outcome):
                 # append and SQLite commit without accepting a new replay.
                 return entry
             raise ValueError("task already has a ledger outcome; replay or conflicting verifier rejected")
-    complexity = data.get("complexity", 1)
+    # Complexity is derived from escrow amount, never chosen by the verifier.
+    amount = escrow.amount
+    complexity = 1 if amount <= 10 else 2 if amount <= 50 else 3 if amount <= 100 else 4 if amount <= 500 else 5
     quality = data.get("quality")
-    if isinstance(complexity, bool) or not isinstance(complexity, int) or not 1 <= complexity <= 5:
-        raise ValueError("complexity must be an integer from 1 to 5")
     if quality is not None and (isinstance(quality, bool) or not isinstance(quality, (int, float)) or not 0 <= quality <= 1):
         raise ValueError("quality must be between 0 and 1")
     entry = ledger.append_from_vap_verify(msg, complexity=complexity,

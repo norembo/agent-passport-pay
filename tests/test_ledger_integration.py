@@ -96,7 +96,12 @@ class LedgerIntegrationTest(unittest.TestCase):
         self._write_passport(verifier)
         self._write_passport(worker)
         self.ledger_path = self.root / "registry" / "ledger.jsonl"
-        self.ledger_path.write_text(self.passport.Ledger.genesis().to_jsonl(), encoding="utf-8")
+        seed = self.passport.Ledger.genesis()
+        for i in range(3):
+            seed.append_outcome(task_id=f"seed-{i}", worker="agent.verifier",
+                                verifier="agent.worker", action="seed",
+                                outcome="verified", complexity=5, quality=1.0)
+        self.ledger_path.write_text(seed.to_jsonl(), encoding="utf-8")
         self.escrow = Escrow("integration-task-001", "agent.buyer", "agent.worker", 25)
 
     def api_call(self, method, path, data=None, token=None):
@@ -153,7 +158,7 @@ class LedgerIntegrationTest(unittest.TestCase):
         code, body = self.api_call("GET", "/escrow/api-bad-signature", token="b" * 40)
         self.assertEqual((code, body["status"]), (200, "held"))
         ledger = self.passport.Ledger.from_jsonl(self.ledger_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(ledger.entries), 1)
+        self.assertEqual(len(ledger.entries), 4)
 
     def test_dispute_requires_signed_vap_and_does_not_write_ledger(self):
         code, _ = self.api_call("POST", "/escrow",
@@ -170,7 +175,7 @@ class LedgerIntegrationTest(unittest.TestCase):
         self.assertEqual((code, body["status"]), (200, "disputed"))
         ledger = self.passport.Ledger.from_jsonl(
             self.ledger_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(ledger.entries), 1)  # genesis only; no outcome before resolution
+        self.assertEqual(len(ledger.entries), 4)  # genesis only; no outcome before resolution
 
     def test_signed_result_appends_canonical_ledger_and_updates_reputation(self):
         msg = self._signed_message()
@@ -183,7 +188,7 @@ class LedgerIntegrationTest(unittest.TestCase):
 
         ledger = self.passport.Ledger.from_jsonl(self.ledger_path.read_text(encoding="utf-8"))
         self.assertEqual(ledger.verify_chain(), [])
-        self.assertEqual(len(ledger.entries), 2)
+        self.assertEqual(len(ledger.entries), 5)
         trust = read_agent_trust("agent.worker")
         self.assertEqual(trust["verified_tasks"], 1)
         self.assertGreater(trust["score"], 50)
@@ -206,7 +211,7 @@ class LedgerIntegrationTest(unittest.TestCase):
             append_verified_result(self.escrow, "agent.verifier",
                                    {"vap_message": msg}, "verified")
         ledger = self.passport.Ledger.from_jsonl(self.ledger_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(ledger.entries), 1)
+        self.assertEqual(len(ledger.entries), 4)
         self.assertEqual(ledger.verify_chain(), [])
 
     def test_wrong_task_or_worker_binding_is_rejected(self):
@@ -226,7 +231,7 @@ class LedgerIntegrationTest(unittest.TestCase):
             append_verified_result(self.escrow, "agent.verifier",
                                    {"vap_message": self._signed_message()}, "verified")
         ledger = self.passport.Ledger.from_jsonl(self.ledger_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(ledger.entries), 1)
+        self.assertEqual(len(ledger.entries), 4)
 
     def test_tampered_ledger_fails_closed(self):
         msg = self._signed_message()
