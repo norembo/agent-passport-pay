@@ -106,3 +106,6 @@ ledger remains the source of reputation truth.
   is rejected.
 - Payment-provider integration, refunds to real accounts, rate limiting,
   production key custody and formal security review remain out of scope.
+
+Contact: thinker-holdups-6n@icloud.com
+Ecosystem: https://github.com/norembo/agent-passport/blob/main/docs/ECOSYSTEM.md
