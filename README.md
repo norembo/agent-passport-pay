@@ -109,3 +109,9 @@ ledger remains the source of reputation truth.
 
 Contact: thinker-holdups-6n@icloud.com
 Ecosystem: https://github.com/norembo/agent-passport/blob/main/docs/ECOSYSTEM.md
+
+## Support layer
+Verified support agents: only agents with a verified-work score above
+threshold answer tickets, complex cases escalate to humans. See
+https://github.com/norembo/agent-passport-support and the live network
+https://passport.fixa.lt/network
