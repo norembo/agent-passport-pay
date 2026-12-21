@@ -7,6 +7,8 @@ of agent IDs to high-entropy bearer tokens and HUMAN_APPROVAL_TOKEN separately.
 import json
 import os
 import fcntl
+import hashlib
+import hmac as hmac_mod
 import re
 import sqlite3
 import sys
@@ -59,12 +61,32 @@ def connect():
     return db
 
 
+def _payload_key():
+    key = os.environ.get("PAY_PAYLOAD_HMAC_KEY", "")
+    return key.encode() if len(key) >= 32 else None
+
+
 def encode(e):
-    return json.dumps(e.__dict__, separators=(",", ":"), allow_nan=False)
+    body = json.dumps(e.__dict__, separators=(",", ":"), allow_nan=False)
+    key = _payload_key()
+    if key:
+        sig = hmac_mod.new(key, body.encode(), hashlib.sha256).hexdigest()
+        return json.dumps({"body": body, "sig": sig}, separators=(",", ":"))
+    return body
 
 
 def decode(payload):
     data = json.loads(payload)
+    if isinstance(data, dict) and "sig" in data and "body" in data:
+        key = _payload_key()
+        if not key:
+            raise ValueError("payload HMAC key not configured")
+        expected = hmac_mod.new(key, data["body"].encode(), hashlib.sha256).hexdigest()
+        if not hmac_mod.compare_digest(expected, data["sig"]):
+            raise ValueError("payload integrity check failed")
+        data = json.loads(data["body"])
+    elif _payload_key():
+        raise ValueError("unsigned payload rejected")
     return Escrow(**data)
 
 
@@ -162,6 +184,15 @@ class Handler(BaseHTTPRequestHandler):
                 effective_min = max(configured_min_trust_score(), requested_min)
                 escrow = Escrow(task_id, actor, worker, data.get("amount"),
                                 effective_min, configured_human_approval_limit())
+                with connect() as db:
+                    rows = db.execute("SELECT payload FROM escrows").fetchall()
+                held_total = 0.0
+                for row in rows:
+                    other = decode(row["payload"])
+                    if other.buyer == actor and other.worker == worker and other.status in {"held", "awaiting_human", "disputed"}:
+                        held_total += other.amount
+                if held_total + escrow.amount > configured_human_approval_limit():
+                    escrow.human_approval_limit = min(escrow.human_approval_limit, escrow.amount - 0.01) if escrow.amount > 0.01 else escrow.human_approval_limit
                 if not escrow.can_start(trust["score"]):
                     raise ValueError("worker does not meet trust threshold")
                 try:
@@ -190,6 +221,10 @@ class Handler(BaseHTTPRequestHandler):
                 # All verifier decisions require signed VAP proof. For large
                 # verified escrows the ledger append is deferred until human
                 # approval, so reputation is never granted on a refund.
+                if outcome == "verified":
+                    trust_now = read_agent_trust(escrow.worker)
+                    if trust_now["score"] < escrow.min_trust_score:
+                        raise ValueError("worker trust fell below threshold")
                 defer = outcome == "verified" and escrow.amount > escrow.human_approval_limit
                 append_verified_result(escrow, actor, data, outcome, append=not defer)
                 status = escrow.verify_and_release(actor, outcome)
@@ -226,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
             return self._json(400, {"error": str(exc)})
         except (sqlite3.Error, RuntimeError) as exc:
-            return self._json(503, {"error": "storage_or_configuration_error", "detail": str(exc)})
+            return self._json(503, {"error": "storage_or_configuration_error", "detail": "see server logs"})
 
     def do_GET(self):
         identity = self._require_identity()
@@ -253,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             except (RuntimeError, sqlite3.Error) as exc:
-                return self._json(503, {"error": "ledger_unavailable", "detail": str(exc)})
+                return self._json(503, {"error": "ledger_unavailable", "detail": "see server logs"})
             return self._json(200, {"agent_id": agent_id, "credit_limit": result,
                                     "score": trust["score"],
                                     "verified_tasks": trust["verified_tasks"],

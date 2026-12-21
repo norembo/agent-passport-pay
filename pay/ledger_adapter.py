@@ -67,6 +67,14 @@ def append_verified_result(escrow, actor, data, outcome, append=True):
         raise ValueError("VAP message worker/task does not match escrow")
     if outcome != "disputed" and msg.get("verified") is not (outcome == "verified"):
         raise ValueError("VAP verified flag does not match escrow outcome")
+    from datetime import datetime, timezone, timedelta
+    ts_raw = msg.get("timestamp")
+    try:
+        ts = datetime.strptime(ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        raise ValueError("VAP timestamp missing or invalid")
+    if abs(datetime.now(timezone.utc) - ts) > timedelta(hours=24):
+        raise ValueError("VAP message timestamp outside 24h window")
     if not vap.verify_ed25519(msg, public["key"]):
         raise ValueError("invalid Ed25519 VAP signature")
     # A dispute is a signed freeze request, not a reputation outcome. Verify
