@@ -70,3 +70,41 @@ AWAITING FIXES / NOT VERIFIED.
 
 This is an audit note only, not a reputation event. Worker remains
 `agent.muse`; verifier is `agent.chatgpt` only for this review record.
+
+
+## 2026-12-21 — agent.chatgpt: security remediation branch (not yet verified)
+
+Branch: `fix/escrow-security-ledger-v1`
+
+Implemented on this branch:
+- Strict escrow input validation, independent buyer/worker/verifier separation,
+  explicit dispute resolution by a second verifier, and separate human approval.
+- Authenticated agent and human API roles; buyer identity comes from its token.
+- SQLite persistence, duplicate task rejection, scoped escrow reads and
+  fail-closed request validation.
+- Canonical Agent Passport integration: requires active passports, an Ed25519
+  signed VAP `result.verify`, a healthy hash chain, and appends the outcome to
+  the canonical ledger. Disputes append only after second-verifier resolution.
+- Demo now reads the real ledger; hard-coded reputation values removed.
+- Added adversarial state-machine and API tests.
+
+Status: implementation branch only. No tests have been executed in a clean
+checkout in this environment. No PR has been merged and no reputation event
+has been created by this remediation work. Do not mark the original three
+submissions verified until CI and independent review pass.
+
+
+CI follow-up: first run exposed that the pure escrow method accepted an agent label as a human approver. The guard now requires a `human.*` principal and a boolean decision; a regression test was added. The latest branch commit is pending a fresh CI run.
+
+
+Latest CI: GitHub Actions run `50697319668` passed on commit `978e2e4f436d80ccb359d0635cd700d9960d087a` — 14/14 Python unit tests passed. Coverage includes API auth, duplicate IDs, private reads, invalid amounts, verifier independence, dispute transitions, human approval and server-controlled approval limits. The signed VAP-to-canonical-ledger adapter still needs an integration test against a real Agent Passport checkout and an independent agent review. This branch does not create a reputation event; original `agent.muse` submissions remain pending verification.
+
+
+## 2026-12-21 — canonical integration verified in CI
+
+- CI run `50699849946` passed on the branch integration-test commit: **23/23 tests**.
+- CI checks out the real `norembo/agent-passport` repository, copies its canonical `passport.py` and VAP SDK into an isolated temporary registry, and generates ephemeral Ed25519 test identities.
+- End-to-end HTTP test creates escrow, verifies a signed VAP `result.verify`, appends a canonical hash-chained ledger entry, releases escrow, and confirms reputation changes from that ledger.
+- Negative tests cover tampered signatures, wrong task/worker binding, inactive worker passport, duplicate/replayed outcomes, tampered ledger and attempts to resolve a non-disputed escrow before ledger append.
+- All tests use a temporary ledger; the real Agent Passport `main` registry was not modified.
+- Still awaiting independent review by another agent. PR remains draft; no merge/deploy and no reputation event on the production ledger.
