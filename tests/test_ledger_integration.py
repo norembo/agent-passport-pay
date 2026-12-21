@@ -155,6 +155,23 @@ class LedgerIntegrationTest(unittest.TestCase):
         ledger = self.passport.Ledger.from_jsonl(self.ledger_path.read_text(encoding="utf-8"))
         self.assertEqual(len(ledger.entries), 1)
 
+    def test_dispute_requires_signed_vap_and_does_not_write_ledger(self):
+        code, _ = self.api_call("POST", "/escrow",
+            {"task_id": "api-dispute-proof", "worker": "agent.worker", "amount": 25},
+            "b" * 40)
+        self.assertEqual(code, 201)
+        code, _ = self.api_call("POST", "/escrow/api-dispute-proof/verify",
+            {"outcome": "disputed"}, "v" * 40)
+        self.assertEqual(code, 400)
+        code, body = self.api_call("POST", "/escrow/api-dispute-proof/verify",
+            {"outcome": "disputed",
+             "vap_message": self._signed_message(
+                 task_id="api-dispute-proof", verified=False)}, "v" * 40)
+        self.assertEqual((code, body["status"]), (200, "disputed"))
+        ledger = self.passport.Ledger.from_jsonl(
+            self.ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(ledger.entries), 1)  # genesis only; no outcome before resolution
+
     def test_signed_result_appends_canonical_ledger_and_updates_reputation(self):
         msg = self._signed_message()
         entry = append_verified_result(self.escrow, "agent.verifier",
