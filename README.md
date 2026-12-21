@@ -83,7 +83,7 @@ Human approval is a separate request to
 
 ```bash
 AGENT_PASSPORT_ROOT=/path/to/agent-passport python demo.py
-python -m unittest discover -s tests -v
+AGENT_PASSPORT_SOURCE=/path/to/agent-passport python -m unittest discover -s tests -v
 ```
 
 The demo is read-only and computes reputation from the canonical ledger. Tests
