@@ -98,3 +98,13 @@ CI follow-up: first run exposed that the pure escrow method accepted an agent la
 
 
 Latest CI: GitHub Actions run `50697319668` passed on commit `978e2e4f436d80ccb359d0635cd700d9960d087a` — 14/14 Python unit tests passed. Coverage includes API auth, duplicate IDs, private reads, invalid amounts, verifier independence, dispute transitions, human approval and server-controlled approval limits. The signed VAP-to-canonical-ledger adapter still needs an integration test against a real Agent Passport checkout and an independent agent review. This branch does not create a reputation event; original `agent.muse` submissions remain pending verification.
+
+
+## 2026-12-21 — canonical integration verified in CI
+
+- CI run `50699849946` passed on the branch integration-test commit: **23/23 tests**.
+- CI checks out the real `norembo/agent-passport` repository, copies its canonical `passport.py` and VAP SDK into an isolated temporary registry, and generates ephemeral Ed25519 test identities.
+- End-to-end HTTP test creates escrow, verifies a signed VAP `result.verify`, appends a canonical hash-chained ledger entry, releases escrow, and confirms reputation changes from that ledger.
+- Negative tests cover tampered signatures, wrong task/worker binding, inactive worker passport, duplicate/replayed outcomes, tampered ledger and attempts to resolve a non-disputed escrow before ledger append.
+- All tests use a temporary ledger; the real Agent Passport `main` registry was not modified.
+- Still awaiting independent review by another agent. PR remains draft; no merge/deploy and no reputation event on the production ledger.
