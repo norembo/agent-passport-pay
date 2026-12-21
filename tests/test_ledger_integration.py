@@ -4,7 +4,11 @@ import os
 import shutil
 import tempfile
 import unittest
+import sys
 from pathlib import Path
+
+PAY_DIR = Path(__file__).resolve().parents[1] / "pay"
+sys.path.insert(0, str(PAY_DIR))
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
