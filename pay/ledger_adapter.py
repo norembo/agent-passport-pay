@@ -65,10 +65,14 @@ def append_verified_result(escrow, actor, data, outcome):
         raise ValueError("VAP message must be result.verify from authenticated verifier")
     if msg.get("to") != escrow.worker or (msg.get("task") or {}).get("id") != escrow.task_id:
         raise ValueError("VAP message worker/task does not match escrow")
-    if msg.get("verified") is not (outcome == "verified"):
+    if outcome != "disputed" and msg.get("verified") is not (outcome == "verified"):
         raise ValueError("VAP verified flag does not match escrow outcome")
     if not vap.verify_ed25519(msg, public["key"]):
         raise ValueError("invalid Ed25519 VAP signature")
+    # A dispute is a signed freeze request, not a reputation outcome. Verify
+    # the proof but do not append a task_outcome until the second verifier resolves it.
+    if outcome == "disputed":
+        return None
     ledger = passport_module.Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8"))
     chain_errors = ledger.verify_chain()
     if chain_errors:
@@ -76,9 +80,10 @@ def append_verified_result(escrow, actor, data, outcome):
     for entry in ledger.entries:
         if entry.get("type") == "task_outcome" and entry.get("task_id") == escrow.task_id and entry.get("worker") == escrow.worker:
             same_result = entry.get("outcome") == ("verified" if outcome == "verified" else "verification_rejected")
-            same_proof = (entry.get("verifier") == actor and
-                          (entry.get("evidence") or {}).get("vap_message_id") == msg.get("message_id"))
-            if same_result and same_proof:
+            same_verifier = entry.get("verifier") == actor
+            if same_result and same_verifier:
+                # Reconciliation after a crash between ledger append and SQLite
+                # commit: a fresh signed retry by the same verifier is idempotent.
                 return entry
             raise ValueError("task already has a ledger outcome; replay or conflicting verifier rejected")
     complexity = data.get("complexity", 1)
