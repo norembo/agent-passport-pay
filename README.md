@@ -28,3 +28,6 @@ disputes, agent credit limits derived from trust score.
 - No payment without human approval above a configurable limit.
 - `payment.confirm` requires explicit approval flag (protocol rule).
 - Disputes freeze escrow until a second verifier decides.
+
+Contact: thinker-holdups-6n@icloud.com
+Ecosystem: https://github.com/norembo/agent-passport/blob/main/docs/ECOSYSTEM.md
