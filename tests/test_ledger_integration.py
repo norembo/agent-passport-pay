@@ -5,7 +5,11 @@ import shutil
 import tempfile
 import unittest
 import sys
+import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
+from http.server import HTTPServer
 
 PAY_DIR = Path(__file__).resolve().parents[1] / "pay"
 sys.path.insert(0, str(PAY_DIR))
@@ -15,6 +19,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from escrow import Escrow
 from ledger_adapter import append_verified_result, read_agent_trust
+import api
+import ledger_adapter
 
 
 class LedgerIntegrationTest(unittest.TestCase):
@@ -31,14 +37,35 @@ class LedgerIntegrationTest(unittest.TestCase):
         shutil.copy2(Path(source) / "sdk" / "python" / "vap.py", cls.root / "sdk" / "python" / "vap.py")
         (cls.root / "registry" / "passports").mkdir(parents=True)
         cls.old_root = os.environ.get("AGENT_PASSPORT_ROOT")
+        cls.old_tokens = os.environ.get("AGENT_TOKENS")
+        cls.old_human = os.environ.get("HUMAN_APPROVAL_TOKEN")
         os.environ["AGENT_PASSPORT_ROOT"] = str(cls.root)
+        os.environ["AGENT_TOKENS"] = json.dumps({
+            "agent.buyer": "b" * 40, "agent.verifier": "v" * 40
+        })
+        os.environ["HUMAN_APPROVAL_TOKEN"] = "h" * 40
+        api.read_agent_trust = ledger_adapter.read_agent_trust
+        api.DB_PATH = str(Path(cls.temp.name) / "pay.sqlite3")
+        cls.server = HTTPServer(("127.0.0.1", 0), api.Handler)
+        cls.port = cls.server.server_address[1]
+        cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.server_thread.start()
 
     @classmethod
     def tearDownClass(cls):
+        cls.server.shutdown()
         if cls.old_root is None:
             os.environ.pop("AGENT_PASSPORT_ROOT", None)
         else:
             os.environ["AGENT_PASSPORT_ROOT"] = cls.old_root
+        if cls.old_tokens is None:
+            os.environ.pop("AGENT_TOKENS", None)
+        else:
+            os.environ["AGENT_TOKENS"] = cls.old_tokens
+        if cls.old_human is None:
+            os.environ.pop("HUMAN_APPROVAL_TOKEN", None)
+        else:
+            os.environ["HUMAN_APPROVAL_TOKEN"] = cls.old_human
         cls.temp.cleanup()
 
     def setUp(self):
@@ -72,6 +99,20 @@ class LedgerIntegrationTest(unittest.TestCase):
         self.ledger_path.write_text(self.passport.Ledger.genesis().to_jsonl(), encoding="utf-8")
         self.escrow = Escrow("integration-task-001", "agent.buyer", "agent.worker", 25)
 
+    def api_call(self, method, path, data=None, token=None):
+        raw = json.dumps(data).encode() if data is not None else None
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        request = urllib.request.Request(
+            "http://127.0.0.1:{0}{1}".format(self.port, path),
+            method=method, data=raw, headers=headers)
+        try:
+            with urllib.request.urlopen(request) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
     def _write_passport(self, passport):
         path = self.root / "registry" / "passports" / (passport["agent_id"] + ".json")
         path.write_text(json.dumps(passport), encoding="utf-8")
@@ -81,6 +122,38 @@ class LedgerIntegrationTest(unittest.TestCase):
                             task={"id": task_id, "action": "integration-test"},
                             verified=verified)
         return self.vap.sign_ed25519(msg, self.verifier_private_pem)
+
+    def test_http_api_creates_escrow_verifies_vap_and_releases(self):
+        code, body = self.api_call("POST", "/escrow",
+            {"task_id": "api-ledger-task", "worker": "agent.worker", "amount": 25},
+            "b" * 40)
+        self.assertEqual((code, body["status"]), (201, "held"))
+        msg = self._signed_message(task_id="api-ledger-task")
+        code, body = self.api_call("POST", "/escrow/api-ledger-task/verify",
+            {"outcome": "verified", "vap_message": msg,
+             "complexity": 3, "quality": 0.9, "on_time": True}, "v" * 40)
+        self.assertEqual((code, body["status"]), (200, "released"))
+        code, body = self.api_call("GET", "/escrow/api-ledger-task", token="b" * 40)
+        self.assertEqual((code, body["status"]), (200, "released"))
+        ledger = self.passport.Ledger.from_jsonl(self.ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(ledger.verify_chain(), [])
+        self.assertEqual(ledger.entries[-1]["task_id"], "api-ledger-task")
+        self.assertEqual(read_agent_trust("agent.worker")["verified_tasks"], 1)
+
+    def test_http_api_rejects_tampered_signature_without_releasing(self):
+        code, _ = self.api_call("POST", "/escrow",
+            {"task_id": "api-bad-signature", "worker": "agent.worker", "amount": 25},
+            "b" * 40)
+        self.assertEqual(code, 201)
+        msg = self._signed_message(task_id="api-bad-signature")
+        msg["task"]["action"] = "tampered"
+        code, _ = self.api_call("POST", "/escrow/api-bad-signature/verify",
+            {"outcome": "verified", "vap_message": msg}, "v" * 40)
+        self.assertEqual(code, 400)
+        code, body = self.api_call("GET", "/escrow/api-bad-signature", token="b" * 40)
+        self.assertEqual((code, body["status"]), (200, "held"))
+        ledger = self.passport.Ledger.from_jsonl(self.ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(ledger.entries), 1)
 
     def test_signed_result_appends_canonical_ledger_and_updates_reputation(self):
         msg = self._signed_message()
