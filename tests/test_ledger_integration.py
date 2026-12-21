@@ -111,7 +111,7 @@ class LedgerIntegrationTest(unittest.TestCase):
 
     def test_invalid_signature_is_rejected_without_ledger_write(self):
         msg = self._signed_message()
-        msg["verified"] = False
+        msg["task"]["action"] = "tampered-after-signing"
         with self.assertRaisesRegex(ValueError, "invalid Ed25519 VAP signature"):
             append_verified_result(self.escrow, "agent.verifier",
                                    {"vap_message": msg}, "verified")
