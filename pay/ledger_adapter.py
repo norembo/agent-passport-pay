@@ -80,10 +80,11 @@ def append_verified_result(escrow, actor, data, outcome):
     for entry in ledger.entries:
         if entry.get("type") == "task_outcome" and entry.get("task_id") == escrow.task_id and entry.get("worker") == escrow.worker:
             same_result = entry.get("outcome") == ("verified" if outcome == "verified" else "verification_rejected")
-            same_verifier = entry.get("verifier") == actor
-            if same_result and same_verifier:
-                # Reconciliation after a crash between ledger append and SQLite
-                # commit: a fresh signed retry by the same verifier is idempotent.
+            same_proof = (entry.get("verifier") == actor and
+                          (entry.get("evidence") or {}).get("vap_message_id") == msg.get("message_id"))
+            if same_result and same_proof:
+                # Exact signed-request retry reconciles a crash between ledger
+                # append and SQLite commit without accepting a new replay.
                 return entry
             raise ValueError("task already has a ledger outcome; replay or conflicting verifier rejected")
     complexity = data.get("complexity", 1)
