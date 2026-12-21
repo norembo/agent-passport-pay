@@ -6,6 +6,7 @@ of agent IDs to high-entropy bearer tokens and HUMAN_APPROVAL_TOKEN separately.
 """
 import json
 import os
+import fcntl
 import re
 import sqlite3
 import sys
@@ -129,6 +130,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("escrow state changed; retry after reload")
 
     def do_POST(self):
+        # Serialize state transitions and canonical-ledger writes across threads
+        # and processes sharing this SQLite database on the same host.
+        lock_path = DB_PATH + ".api.lock"
+        Path(lock_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                return self._do_POST_locked()
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def _do_POST_locked(self):
         identity = self._require_identity()
         if identity is None:
             return
@@ -174,8 +187,9 @@ class Handler(BaseHTTPRequestHandler):
                 escrow._check_verifier(actor)
                 if outcome not in {"verified", "rejected", "disputed"}:
                     raise ValueError("outcome must be verified, rejected, or disputed")
-                if outcome in {"verified", "rejected"}:
-                    append_verified_result(escrow, actor, data, outcome)
+                # All verifier decisions, including disputes, require an
+                # active passport and signed VAP proof. Disputes are not ledger outcomes.
+                append_verified_result(escrow, actor, data, outcome)
                 status = escrow.verify_and_release(actor, outcome)
             elif action == "resolve":
                 if role != "agent":
