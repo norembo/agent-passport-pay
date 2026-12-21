@@ -275,6 +275,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "escrow_not_found"})
             if identity[0] == "agent" and identity[1] not in {escrow.buyer, escrow.worker}:
                 return self._json(403, {"error": "forbidden"})
+            if identity[0] == "human" and escrow.status != "awaiting_human":
+                return self._json(403, {"error": "human_can_only_view_pending_approvals"})
             return self._json(200, escrow.__dict__)
         if u.path.startswith("/credit/"):
             if identity[0] != "agent":
