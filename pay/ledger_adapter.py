@@ -49,6 +49,9 @@ def append_verified_result(escrow, actor, data, outcome):
     worker_passport = json.loads(worker_path.read_text(encoding="utf-8"))
     if worker_passport.get("agent_id") != escrow.worker or worker_passport.get("status") != "active":
         raise ValueError("worker passport is not active")
+    worker_errors = passport_module.validate_passport(worker_passport)
+    if worker_errors:
+        raise ValueError("invalid worker passport: " + "; ".join(worker_errors))
     public = passport.get("public_key") or {}
     if public.get("algorithm") != "ed25519" or not public.get("key"):
         raise ValueError("verifier passport must have an active Ed25519 key")
