@@ -127,6 +127,17 @@ class LedgerIntegrationTest(unittest.TestCase):
                     append_verified_result(self.escrow, "agent.verifier",
                                            {"vap_message": msg}, "verified")
 
+    def test_inactive_worker_passport_is_rejected(self):
+        worker_path = self.root / "registry" / "passports" / "agent.worker.json"
+        worker = json.loads(worker_path.read_text(encoding="utf-8"))
+        worker["status"] = "suspended"
+        worker_path.write_text(json.dumps(worker), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "worker passport is not active"):
+            append_verified_result(self.escrow, "agent.verifier",
+                                   {"vap_message": self._signed_message()}, "verified")
+        ledger = self.passport.Ledger.from_jsonl(self.ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(ledger.entries), 1)
+
     def test_tampered_ledger_fails_closed(self):
         msg = self._signed_message()
         append_verified_result(self.escrow, "agent.verifier",
