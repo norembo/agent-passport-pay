@@ -96,7 +96,13 @@ ledger remains the source of reputation truth.
 - No real funds are held or transferred.
 - API bearer tokens must be provisioned securely and the service must use HTTPS.
 - The Agent Passport checkout and ledger path must be trusted and writable by
-  the service account. Use a single-writer deployment for this file-backed
-  ledger; this MVP is not a distributed consensus system.
+  the service account. API mutations are serialized with a POSIX file lock
+  shared by processes using the same PAY_DB_PATH on one host. Keep the service
+  and ledger on one host with a single shared database path; this MVP is not a
+  multi-host distributed consensus system.
+- If a process stops after the canonical ledger append but before the SQLite
+  state update, retry the exact same signed VAP request. Its message ID makes
+  the ledger append idempotent; a different proof for an already-settled task
+  is rejected.
 - Payment-provider integration, refunds to real accounts, rate limiting,
   production key custody and formal security review remain out of scope.
