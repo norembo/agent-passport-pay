@@ -79,6 +79,15 @@ class ApiTest(unittest.TestCase):
         code, body = self.call("GET", "/escrow/t-verify", token="b" * 40)
         self.assertEqual(body["status"], "held")
 
+    def test_resolve_cannot_write_outcome_before_dispute(self):
+        self.call("POST", "/escrow", {"task_id": "t-not-disputed",
+            "worker": "agent.worker", "amount": 50}, "b" * 40)
+        code, _ = self.call("POST", "/escrow/t-not-disputed/resolve",
+                            {"outcome": "verified", "vap_message": {}}, "s" * 40)
+        self.assertEqual(code, 400)
+        code, body = self.call("GET", "/escrow/t-not-disputed", token="b" * 40)
+        self.assertEqual((code, body["status"]), (200, "held"))
+
     def test_private_escrow_read_is_scoped(self):
         self.call("POST", "/escrow", {"task_id": "t-private",
             "worker": "agent.worker", "amount": 50}, "b" * 40)
